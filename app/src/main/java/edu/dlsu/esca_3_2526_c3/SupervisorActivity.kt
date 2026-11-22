@@ -577,7 +577,7 @@ class SupervisorActivity : Activity() {
         val allowed = Build.VERSION.SDK_INT < 33 ||
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!allowed) {
-            notifications.addView(Ui.note(this, "Android notifications are blocked for Danteye."))
+            notifications.addView(Ui.note(this, "Android notifications are blocked for ESCA-3-2526-C3."))
             notifications.addView(Button(this).apply {
                 text = "Allow notifications"
                 isAllCaps = false
@@ -616,7 +616,7 @@ class SupervisorActivity : Activity() {
         val about = Ui.card(this)
         about.addView(Ui.title(this, "About"))
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
-        about.addView(Ui.pair(this, "Danteye", "version $version"))
+        about.addView(Ui.pair(this, "ESCA-3-2526-C3", "version $version"))
         content.addView(about, Ui.blockParams(this))
     }
 }

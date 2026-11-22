@@ -17,7 +17,7 @@ class AlertMessagingService : FirebaseMessagingService() {
         val test = message.data["test"] == "true"
         if (!test && message.data["source"] != "device") return
         val manager = getSystemService(NotificationManager::class.java)
-        val channel = if (test) "danteye_test_high" else "danteye_high"
+        val channel = if (test) "thesis_test_high" else "thesis_high"
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(
                 channel, if (test) "Test HIGH alerts" else "Driver HIGH-risk alerts", NotificationManager.IMPORTANCE_HIGH
