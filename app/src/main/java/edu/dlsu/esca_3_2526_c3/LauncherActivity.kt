@@ -22,17 +22,21 @@ class LauncherActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ui.navy
-        window.navigationBarColor = Ui.navy
-        Ui.nightMode = getSharedPreferences("driver_display", MODE_PRIVATE).getBoolean("night", false)
-        val scroll = ScrollView(this).apply { setBackgroundColor(Ui.background) }
+        Ui.nightMode = Ui.nightPreference(this)
+        val scroll = ScrollView(this).apply { setBackgroundColor(Ui.canvas); isFillViewport = true }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(this@LauncherActivity, 16), Ui.dp(this@LauncherActivity, 20),
                 Ui.dp(this@LauncherActivity, 16), Ui.dp(this@LauncherActivity, 24))
         }
         scroll.addView(content)
-        setContentView(scroll)
+        // Navy top bar behind the Android status bar, then the scrolling page.
+        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.canvas) }
+        val header = Ui.header(this, "ESCA-3-2526-C3")
+        screen.addView(header)
+        screen.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(screen)
+        Ui.fitSystemBars(this, screen, header)
         if (FirebaseApp.getApps(this).isEmpty()) showMessage("Firebase is not configured on this device.")
         else if (FirebaseAuth.getInstance().currentUser != null) checkRole()
         else showLogin()
@@ -40,7 +44,7 @@ class LauncherActivity : Activity() {
 
     private fun showMessage(message: String) {
         content.removeAllViews()
-        content.addView(Ui.title(this, "ESCA-3-2526-C3"))
+        addBrand()
         val card = Ui.card(this)
         card.addView(Ui.note(this, message))
         if (FirebaseApp.getApps(this).isNotEmpty()) {
@@ -51,6 +55,27 @@ class LauncherActivity : Activity() {
             })
         }
         content.addView(card, Ui.blockParams(this))
+    }
+
+    /** App name and logo at the top of the sign-in screen. */
+    private fun addBrand() {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, Ui.dp(this@LauncherActivity, 8))
+        }
+        row.addView(android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_legacy)
+            contentDescription = "ESCA-3-2526-C3 logo"
+        }, LinearLayout.LayoutParams(Ui.dp(this, 56), Ui.dp(this, 56)))
+        val names = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@LauncherActivity, 12), 0, 0, 0)
+        }
+        names.addView(Ui.title(this, "Welcome").apply { setPadding(0, 0, 0, 0) })
+        names.addView(Ui.note(this, "Driver monitoring and safety alerts"))
+        row.addView(names)
+        content.addView(row)
     }
 
     private fun button(label: String, click: () -> Unit) = Button(this).apply {
@@ -76,7 +101,7 @@ class LauncherActivity : Activity() {
 
     private fun showLogin() {
         content.removeAllViews()
-        content.addView(Ui.title(this, "ESCA-3-2526-C3"))
+        addBrand()
 
         val card = Ui.card(this)
         card.addView(Ui.title(this, if (signingUp) "Create account" else "Sign in"))
@@ -134,9 +159,7 @@ class LauncherActivity : Activity() {
         if (user.email.isNullOrBlank()) { showMessage("Sign in with an email account."); return }
         checking = true
         showMessage("Checking access for ${user.email ?: "your account"}…")
-        FirebaseDatabase.getInstance(
-            "https://esca-3-2526-c3-testing-default-rtdb.asia-southeast1.firebasedatabase.app"
-        ).getReference("roles").child(user.uid).get()
+        FirebaseDatabase.getInstance(FIREBASE_DB_URL).getReference("roles").child(user.uid).get()
             .addOnSuccessListener { snapshot ->
                 checking = false
                 if (isFinishing || isDestroyed || FirebaseAuth.getInstance().currentUser?.uid != user.uid) return@addOnSuccessListener

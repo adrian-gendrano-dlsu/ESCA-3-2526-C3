@@ -23,42 +23,202 @@ object Ui {
     val red = Color.rgb(220, 38, 38)
     val yellow = Color.rgb(250, 204, 21)
 
-    /** One visible LOW / MEDIUM / HIGH scale, including older Firebase event values. */
+    val orange = Color.rgb(234, 88, 12)
+
+    /**
+     * One visible scale for the risk model's tiers and the behaviour levels:
+     * NORMAL (tier NONE / "Normal") < LOW < MEDIUM ("Warning") < HIGH. Older Firebase values still work.
+     */
     fun riskLevel(value: String): String = when {
         value.startsWith("High", ignoreCase = true) -> "HIGH"
         value.startsWith("Medium", ignoreCase = true) || value.equals("Warning", true) -> "MEDIUM"
-        else -> "LOW"
+        value.startsWith("Low", ignoreCase = true) -> "LOW"
+        value.equals("Unknown", true) || value.equals("UNAVAILABLE", true) -> "NO DATA"
+        value.startsWith("Calibrating", ignoreCase = true) -> "CALIBRATING"
+        value.startsWith("Not monitoring", ignoreCase = true) || value.equals("OFF", true) -> "OFF"
+        else -> "NORMAL"
     }
 
     fun riskColor(value: String): Int = when (riskLevel(value)) {
         "HIGH" -> red
-        "MEDIUM" -> yellow
-        else -> green
+        "MEDIUM" -> orange
+        "LOW" -> yellow
+        "NORMAL" -> green
+        else -> muted
     }
 
-    /** no eye-closure duration is measured. */
-    fun alertCause(behavior: String): String = when (behavior) {
-        "Drowsiness" -> "Drowsiness · manual test"
-        "Yawning" -> "Yawning · manual test"
-        "Gaze deviation" -> "Looking away · manual test"
-        "Phone usage" -> "Phone use · manual test"
-        else -> "$behavior · manual test"
+    /** Text colour on a [riskColor] background. */
+    fun onRiskColor(value: String): Int = if (riskLevel(value) == "LOW") Color.BLACK else Color.WHITE
+
+    /** Alert label; developer-mode test events are marked as such. */
+    fun alertCause(behavior: String, simulated: Boolean = false): String {
+        val name = when (behavior) {
+            "Gaze deviation" -> "Looking away"
+            "Phone usage" -> "Phone use"
+            else -> behavior
+        }
+        return if (simulated) "$name · manual test" else name
     }
 
-    /** device indicator */
-    fun deviceIndicator(c: Context, label: String, working: Boolean) =
-        text(c, label, 12f, white, true).apply {
+    /**
+     * Device status badge: icon, name and state in words ("Online" / "Offline"), not colour alone.
+     * Green = working, red = not working, grey = not set up.
+     */
+    fun deviceIndicator(c: Context, label: String, working: Boolean, onText: String = "Online",
+                        offText: String = "Offline", notSet: Boolean = false, pending: String? = null): TextView {
+        val state = when {
+            notSet -> "– Not set"
+            pending != null -> "… $pending"
+            working -> "✓ $onText"
+            else -> "✕ $offText"
+        }
+        return text(c, "$label\n$state", 12f, white, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(c, 5), dp(c, 8), dp(c, 5), dp(c, 8))
-            background = shape(if (working) green else red, c, 8)
+            background = shape(if (notSet || pending != null) muted else if (working) green else red, c, 8)
+            contentDescription = "$label: ${state.drop(2)}"
+        }
+    }
+
+    /** Setting with an on / off switch and a short explanation. */
+    fun switchRow(c: Context, label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) =
+        LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(c, 8), 0, dp(c, 8))
+            val texts = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(text(c, label, 15f, navy, true))
+            if (detail.isNotEmpty()) texts.addView(text(c, detail, 12f, muted))
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            val sw = android.widget.Switch(c).apply {
+                isChecked = checked
+                contentDescription = label
+                setOnCheckedChangeListener { _, value -> onChange(value) }
+            }
+            addView(sw)
+            setOnClickListener { sw.toggle() }
         }
 
+    /** One choice out of a few (e.g. Night mode: Off / On / Auto), shown as a row of buttons. */
+    fun choiceRow(c: Context, label: String, options: List<Pair<String, String>>, selected: String,
+                  onPick: (String) -> Unit): LinearLayout = LinearLayout(c).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(c, 8), 0, dp(c, 8))
+        addView(text(c, label, 15f, navy, true))
+        val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((value, name) in options) {
+            val on = value == selected
+            row.addView(text(c, if (on) "✓ $name" else name, 13f, if (on) white else navy, on).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(c, 6), dp(c, 10), dp(c, 6), dp(c, 10))
+                background = shape(if (on) blue else if (nightMode) Color.rgb(44, 55, 72) else Color.rgb(232, 239, 248), c, 10)
+                contentDescription = "$label: $name" + if (on) ", selected" else ""
+                isClickable = true
+                setOnClickListener { onPick(value) }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(c, 2), dp(c, 6), dp(c, 2), 0) })
+        }
+        addView(row)
+    }
+
+    /** Tappable settings row: title, explanation and an arrow. */
+    fun linkRow(c: Context, label: String, detail: String, onTap: () -> Unit) = LinearLayout(c).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(c, 10), 0, dp(c, 10))
+        val texts = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(text(c, label, 15f, navy, true))
+        if (detail.isNotEmpty()) texts.addView(text(c, detail, 12f, muted))
+        addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(text(c, "›", 24f, muted))
+        isClickable = true
+        contentDescription = label
+        setOnClickListener { onTap() }
+    }
+
+    /** Big coloured status panel with text (risk level), used by the driver and supervisor screens. */
+    fun statusPanel(c: Context, value: String, color: Int, size: Float = 28f) = text(c, value, size,
+        if (color == yellow) Color.BLACK else white, true).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(c, 12), dp(c, 20), dp(c, 12), dp(c, 20))
+        background = shape(color, c, 16)
+    }
 
     // Night mode changes the page and card backgrounds without changing risk colors.
     var nightMode = false
+
+    /** Saved choice: "off", "on" or "auto" (dark from 6 pm to 6 am). Older versions saved a boolean "night". */
+    fun nightChoice(c: Context): String {
+        val prefs = c.getSharedPreferences("driver_display", Context.MODE_PRIVATE)
+        return prefs.getString("night_mode", null) ?: if (prefs.getBoolean("night", false)) "on" else "auto"
+    }
+
+    fun saveNightChoice(c: Context, choice: String) {
+        c.getSharedPreferences("driver_display", Context.MODE_PRIVATE).edit().putString("night_mode", choice).apply()
+    }
+
+    /** Whether the screens are dark now. */
+    fun nightPreference(c: Context): Boolean = when (nightChoice(c)) {
+        "on" -> true
+        "off" -> false
+        else -> java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY).let { it >= 18 || it < 6 }
+    }
     val canvas: Int get() = if (nightMode) Color.rgb(9, 15, 28) else background
     val surface: Int get() = if (nightMode) Color.rgb(29, 38, 55) else white
 
+
+    /**
+     * Screens draw behind the Android status bar and navigation bar (always on Android 15; on older
+     * versions too, so every phone looks the same). The navy [header] is extended up behind the
+     * status bar, so the clock, Wi-Fi and notification icons are white on navy and the title starts
+     * below them; [bottom] (the tab bar), or else [root], is padded above the navigation bar and
+     * the keyboard.
+     */
+    fun fitSystemBars(activity: android.app.Activity, root: View, header: View?, bottom: View? = null) {
+        val window = activity.window
+        @Suppress("DEPRECATION")
+        if (android.os.Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        else root.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                (if (android.os.Build.VERSION.SDK_INT >= 26 && !nightMode) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+        @Suppress("DEPRECATION") run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            // white status-bar icons (navy header); dark navigation handle on the light tab bar by day
+            window.insetsController?.setSystemBarsAppearance(
+                if (nightMode) 0 else android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        }
+        val hp = header?.let { intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom) }
+        val bp = bottom?.let { intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom) }
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val top: Int; val left: Int; val right: Int; val bars: Int; val ime: Int
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val sys = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                top = sys.top; left = sys.left; right = sys.right; bars = sys.bottom
+                ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION") run {
+                    top = insets.systemWindowInsetTop; left = insets.systemWindowInsetLeft
+                    right = insets.systemWindowInsetRight; bars = insets.systemWindowInsetBottom
+                }
+                ime = 0
+            }
+            if (header != null && hp != null) header.setPadding(hp[0] + left, hp[1] + top, hp[2] + right, hp[3])
+            val below = maxOf(bars, ime)
+            if (bottom != null && bp != null && ime == 0) {
+                bottom.setPadding(bp[0] + left, bp[1], bp[2] + right, bp[3] + below)
+                root.setPadding(0, if (header == null) top else 0, 0, 0)
+            } else {
+                bottom?.let { b -> bp?.let { b.setPadding(it[0] + left, it[1], it[2] + right, it[3]) } }
+                root.setPadding(left, if (header == null) top else 0, right, below)
+            }
+            insets
+        }
+        root.requestApplyInsets()
+    }
 
     /** Convert density-independent pixels to physical pixels */
     fun dp(c: Context, n: Int): Int = (n * c.resources.displayMetrics.density + 0.5f).toInt()
@@ -237,7 +397,7 @@ object Ui {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12))
-        background = shape(if (selected) Color.rgb(232, 239, 253) else Ui.background, c, 10)
+        background = shape(if (nightMode) Color.rgb(44, 55, 72) else if (selected) Color.rgb(232, 239, 253) else Ui.background, c, 10)
         val content = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             addView(text(c, name, 15f, navy, true))
