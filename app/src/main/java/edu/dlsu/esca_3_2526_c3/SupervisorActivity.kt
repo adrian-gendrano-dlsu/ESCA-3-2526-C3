@@ -77,6 +77,12 @@ class SupervisorActivity : Activity() {
     private lateinit var settingsTab: TextView
     private var mapView: WebView? = null
     private var mapPosition: Pair<Double, Double>? = null
+    private var mapCard: LinearLayout? = null
+    private var mapDriverId: String? = null
+    private var mapLocationLabel: TextView? = null
+    private var mapCoordinatesLabel: TextView? = null
+    private var mapOpenButton: Button? = null
+    private var mapReady = false
     private val handler = Handler(Looper.getMainLooper())
     private val ageLabels = mutableMapOf<String, TextView>()
     private var shownStates = emptyMap<String, String>()
@@ -412,7 +418,36 @@ class SupervisorActivity : Activity() {
 
     private fun render(scrollTop: Boolean = false) {
         val scrollY = if (scrollTop) 0 else scroll.scrollY
-        content.removeAllViews()
+
+        val keepMap = tab == "drivers" &&
+                selectedId == mapDriverId &&
+                mapCard?.parent === content &&
+                drivers.any {
+                    it.id == selectedId && it.lat != null &&
+                            it.lng != null && it.locationTime > 0L
+                }
+
+        if (!keepMap) {
+            mapView?.let {
+                (it.parent as? ViewGroup)?.removeView(it)
+                it.destroy()
+            }
+            mapView = null
+            mapPosition = null
+            mapCard = null
+            mapDriverId = null
+            mapLocationLabel = null
+            mapCoordinatesLabel = null
+            mapOpenButton = null
+            mapReady = false
+        }
+
+        val retainedCard = if (keepMap) mapCard else null
+        for (i in content.childCount - 1 downTo 0) {
+            if (content.getChildAt(i) !== retainedCard) {
+                content.removeViewAt(i)
+            }
+        }
         ageLabels.clear()
         Ui.activeTab(driversTab, tab == "drivers")
         Ui.activeTab(alertsTab, tab == "alerts")
@@ -490,7 +525,17 @@ class SupervisorActivity : Activity() {
     }
 
     private fun showDriverDetails(id: String) {
-        content.addView(Ui.linkRow(this, "‹ All drivers", "") { selectedId = null; render(scrollTop = true) }, Ui.blockParams(this))
+        val retainedMap = mapCard?.takeIf {
+            it.parent === content && mapDriverId == id
+        }
+
+        fun addBeforeMap(view: android.view.View, params: LinearLayout.LayoutParams) {
+            val index = retainedMap?.let { content.indexOfChild(it) } ?: -1
+            if (index >= 0) content.addView(view, index, params)
+            else content.addView(view, params)
+        }
+
+        addBeforeMap(Ui.linkRow(this, "‹ All drivers", "") { selectedId = null; render(scrollTop = true) }, Ui.blockParams(this))
         val d = drivers.firstOrNull { it.id == id }
         if (d == null) {
             content.addView(Ui.note(this, "Waiting for this driver's first update."))
@@ -517,7 +562,7 @@ class SupervisorActivity : Activity() {
         status.addView(Ui.pair(this, "Driving time", "${d.tripSeconds / 60} min ${d.tripSeconds % 60} s"))
         status.addView(Ui.pair(this, "Speed", d.speedKph?.let { String.format(Locale.US, "%.0f km/h", it) } ?: "No GPS speed"))
         if (d.simulated) status.addView(Ui.note(this, "These values come from a developer-mode test, not from the camera."))
-        content.addView(status, Ui.blockParams(this))
+        addBeforeMap(status, Ui.blockParams(this))
 
         if (d.statuses.isNotEmpty()) {
             val behaviours = Ui.card(this)
@@ -525,45 +570,170 @@ class SupervisorActivity : Activity() {
             for ((behaviour, level) in d.statuses) {
                 behaviours.addView(Ui.alert(this, Ui.alertCause(behaviour), "", Ui.riskLevel(level), Ui.riskColor(level)))
             }
-            content.addView(behaviours, Ui.blockParams(this))
+            addBeforeMap(behaviours, Ui.blockParams(this))
         }
 
-        val location = Ui.card(this)
-        location.addView(Ui.title(this, "Location"))
+        val location = mapCard?.takeIf {
+            it.parent === content && mapDriverId == id
+        } ?: Ui.card(this)
+
         val lat = d.lat
         val lng = d.lng
+
         if (lat == null || lng == null || d.locationTime <= 0L) {
-            location.addView(Ui.note(this, "No location yet (the GPS on the sensor board has no fix)."))
+            location.addView(Ui.title(this, "Location"))
+            location.addView(Ui.note(this,
+                "No location yet (the GPS on the sensor board has no fix)."))
         } else {
             val age = (System.currentTimeMillis() - d.locationTime).coerceAtLeast(0L)
-            val label = if (d.locationSource == "manual") "manual test location" else "GPS position"
-            location.addView(Ui.note(this, if (age > 60_000L) "Last known $label · ${age / 60_000} min old" else "Latest $label"))
-            location.addView(Ui.pair(this, "Coordinates", String.format(Locale.US, "%.6f, %.6f", lat, lng)))
-            val bbox = String.format(Locale.US, "%.5f%%2C%.5f%%2C%.5f%%2C%.5f", lng - 0.006, lat - 0.004, lng + 0.006, lat + 0.004)
-            val marker = String.format(Locale.US, "%.6f%%2C%.6f", lat, lng)
-            val map = mapView ?: WebView(this).apply {
-                settings.javaScriptEnabled = true // required by OpenStreetMap's embedded map
-                webViewClient = WebViewClient()
-            }.also { mapView = it }
-            (map.parent as? ViewGroup)?.removeView(map)
-            val shown = mapPosition
-            // Reload the map only after ~30 m of movement (live data arrive every 2 s).
-            if (shown == null || kotlin.math.abs(shown.first - lat) > 0.0003 || kotlin.math.abs(shown.second - lng) > 0.0003) {
-                mapPosition = Pair(lat, lng)
-                map.loadUrl("https://www.openstreetmap.org/export/embed.html?bbox=$bbox&layer=mapnik&marker=$marker")
-            }
-            location.addView(map, LinearLayout.LayoutParams(-1, Ui.dp(this, 230)))
-            location.addView(Ui.note(this, "Map © OpenStreetMap"))
-            location.addView(Button(this).apply {
-                text = "Open in Maps"
-                isAllCaps = false
-                setOnClickListener {
-                    val uri = Uri.parse(String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", lat, lng, lat, lng, Uri.encode(d.name)))
-                    try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) { cloud.toast("No maps app installed") }
+            val label = if (d.locationSource == "manual")
+                "manual test location" else "GPS position"
+            val locationText = if (age > 60_000L)
+                "Last known $label · ${age / 60_000} min old"
+            else "Latest $label"
+            val coordinatesText = String.format(
+                Locale.US, "%.6f, %.6f", lat, lng
+            )
+
+            if (location !== mapCard) {
+                location.addView(Ui.title(this, "Location"))
+
+                mapLocationLabel = Ui.note(this, locationText).also {
+                    location.addView(it)
                 }
-            })
+
+                val coordinatesRow = Ui.pair(
+                    this, "Coordinates", coordinatesText
+                )
+                mapCoordinatesLabel =
+                    coordinatesRow.getChildAt(1) as TextView
+                location.addView(coordinatesRow)
+
+                val map = WebView(this).apply {
+                    settings.javaScriptEnabled = true
+                    setBackgroundColor(
+                        android.graphics.Color.rgb(232, 235, 235)
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(
+                            view: WebView, url: String?
+                        ) {
+                            if (view !== mapView) return
+                            mapReady = true
+                            mapPosition?.let { p ->
+                                view.evaluateJavascript(
+                                    "window.moveDriver && window.moveDriver(${p.first},${p.second});",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                }
+
+                mapView = map
+                mapPosition = Pair(lat, lng)
+                mapReady = false
+
+                location.addView(
+                    map,
+                    LinearLayout.LayoutParams(-1, Ui.dp(this, 230))
+                )
+
+                location.addView(Ui.note(this, "Map © OpenStreetMap"))
+
+                mapOpenButton = Button(this).apply {
+                    text = "Open in Maps"
+                    isAllCaps = false
+                }.also {
+                    location.addView(it)
+                }
+
+                mapCard = location
+                mapDriverId = id
+
+                val html = """
+                    <!DOCTYPE html>
+                    <html>
+                    <head>
+                        <meta name="viewport"
+                              content="width=device-width, initial-scale=1">
+                        <link rel="stylesheet"
+                              href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+                        <style>
+                            html, body, #map {
+                                width: 100%;
+                                height: 100%;
+                                margin: 0;
+                                padding: 0;
+                                background: #e8ebeb;
+                            }
+                        </style>
+                    </head>
+                    <body>
+                        <div id="map"></div>
+                        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+                        <script>
+                            const map = L.map('map').setView([$lat, $lng], 15);
+
+                            L.tileLayer(
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                {
+                                    maxZoom: 19,
+                                    attribution:
+                                        '&copy; OpenStreetMap contributors'
+                                }
+                            ).addTo(map);
+
+                            const marker = L.marker([$lat, $lng]).addTo(map);
+
+                            window.moveDriver = function(lat, lng) {
+                                marker.setLatLng([lat, lng]);
+                                map.panTo([lat, lng], {
+                                    animate: false
+                                });
+                            };
+                        </script>
+                    </body>
+                    </html>
+                """.trimIndent()
+
+                map.loadDataWithBaseURL(
+                    "https://www.openstreetmap.org/",
+                    html, "text/html", "UTF-8", null
+                )
+            } else {
+                mapLocationLabel?.text = locationText
+                mapCoordinatesLabel?.text = coordinatesText
+
+                if (mapPosition != Pair(lat, lng)) {
+                    mapPosition = Pair(lat, lng)
+
+                    if (mapReady) {
+                        mapView?.evaluateJavascript(
+                            "window.moveDriver && window.moveDriver($lat,$lng);",
+                            null
+                        )
+                    }
+                }
+            }
+
+            mapOpenButton?.setOnClickListener {
+                val uri = Uri.parse(String.format(
+                    Locale.US,
+                    "geo:%.6f,%.6f?q=%.6f,%.6f(%s)",
+                    lat, lng, lat, lng, Uri.encode(d.name)
+                ))
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                } catch (_: Exception) {
+                    cloud.toast("No maps app installed")
+                }
+            }
         }
-        content.addView(location, Ui.blockParams(this))
+
+        if (location.parent !== content) {
+            content.addView(location, Ui.blockParams(this))
+        }
 
         val sessionsCard = Ui.card(this)
         sessionsCard.addView(Ui.title(this, "Recent sessions"))
