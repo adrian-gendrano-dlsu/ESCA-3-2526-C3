@@ -54,10 +54,16 @@ class SupervisorActivity : Activity() {
     private lateinit var cloud: CloudSync
     private var driversReference: DatabaseReference? = null
     private var driversListener: ValueEventListener? = null
+    private var demoDriversReference: DatabaseReference? = null
+    private var demoDriversListener: ValueEventListener? = null
+    private var rootDriverNodes = emptyList<DataSnapshot>()
+    private var demoDriverNodes = emptyList<DataSnapshot>()
     private var driverNodes = emptyList<DataSnapshot>()
     // alerts/<driver>: one listener per driver (newest 100), rows by driver id
     private val alertListeners = mutableMapOf<String, Pair<com.google.firebase.database.Query, ValueEventListener>>()
     private val alertRows = mutableMapOf<String, List<AlertRow>>()
+    private val demoAlertListeners = mutableMapOf<String, Pair<com.google.firebase.database.Query, ValueEventListener>>()
+    private val demoAlertRows = mutableMapOf<String, List<AlertRow>>()
     private var drivers = emptyList<Driver>()
     private var tab = "drivers"
     private var selectedId: String? = null
@@ -179,27 +185,52 @@ class SupervisorActivity : Activity() {
 
     // ------------------------------------------------------------------ Firebase
 
-    /** The roster comes from Firebase (never hard-coded drivers); alerts are read from the same snapshot. */
+    /** The roster comes from both Firebase driver paths. */
     private fun attachDrivers() {
         if (driversListener != null || cloud.role != "supervisor") return
         driversReference = cloud.driversRef()
         driversListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                driverNodes = snapshot.children.toList()
-                driverNodes.mapNotNull { it.key }.forEach { attachAlerts(it) }
-                drivers = driverNodes.mapNotNull { parseDriver(it) }
-                // Settings is not rebuilt by live data (only the Alerts count on the tab changes).
-                if (!isFinishing) { if (tab != "settings") render() else updateAlertsTab() }
+                rootDriverNodes = snapshot.children.toList()
+                rebuildDrivers()
             }
             override fun onCancelled(error: DatabaseError) {
                 cloud.toast("Driver list unavailable: ${error.message}")
             }
         }
         driversReference!!.addValueEventListener(driversListener!!)
+
+        demoDriversReference = cloud.demoDriversRef()
+        demoDriversListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                demoDriverNodes = snapshot.children.toList()
+                rebuildDrivers()
+            }
+            override fun onCancelled(error: DatabaseError) {
+                cloud.toast("Demo driver list unavailable: ${error.message}")
+            }
+        }
+        demoDriversReference!!.addValueEventListener(demoDriversListener!!)
+
         if (Build.VERSION.SDK_INT >= 33 && pushEnabled() &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 77)
         if (pushEnabled()) cloud.registerSupervisorPush()
+    }
+
+    private fun rebuildDrivers() {
+        driverNodes = (rootDriverNodes + demoDriverNodes)
+            .groupBy { it.key }
+            .values.mapNotNull { nodes ->
+                nodes.maxByOrNull {
+                    it.child("live").child("timestampMs").getValue(Long::class.java) ?: 0L
+                }
+            }
+        driverNodes.mapNotNull { it.key }.forEach { attachAlerts(it) }
+        drivers = driverNodes.mapNotNull { parseDriver(it) }
+        if (!isFinishing) {
+            if (tab != "settings") render() else updateAlertsTab()
+        }
     }
 
     /** Newest 100 alerts of one driver; re-parses that driver's row when they change. */
@@ -222,13 +253,40 @@ class SupervisorActivity : Activity() {
         }
         query.addValueEventListener(listener)
         alertListeners[driverId] = query to listener
+
+        val demoQuery = cloud.demoEventsRef(driverId).orderByChild("timestampMs").limitToLast(100)
+        val demoListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                demoAlertRows[driverId] = snapshot.children.mapNotNull { e ->
+                    val ms = e.child("timestampMs").getValue(Long::class.java) ?: return@mapNotNull null
+                    AlertRow(driverId, "", e.child("behavior").getValue(String::class.java) ?: "Alert", ms,
+                        e.child("severity").getValue(String::class.java) ?: "Warning",
+                        e.child("simulated").getValue(Boolean::class.java) == true ||
+                                e.child("source").getValue(String::class.java) == "test",
+                        e.child("sessionId").getValue(String::class.java) ?: "")
+                }
+                drivers = driverNodes.mapNotNull { parseDriver(it) }
+                if (!isFinishing) { if (tab != "settings") render() else updateAlertsTab() }
+            }
+            override fun onCancelled(error: DatabaseError) {
+                cloud.toast("Demo events unavailable: ${error.message}")
+            }
+        }
+        demoQuery.addValueEventListener(demoListener)
+        demoAlertListeners[driverId] = demoQuery to demoListener
     }
 
     private fun detachDrivers() {
         driversListener?.let { driversReference?.removeEventListener(it) }
+        demoDriversListener?.let { demoDriversReference?.removeEventListener(it) }
         driversReference = null; driversListener = null
+        demoDriversReference = null; demoDriversListener = null
         alertListeners.values.forEach { (q, l) -> q.removeEventListener(l) }
-        alertListeners.clear(); alertRows.clear(); driverNodes = emptyList()
+        demoAlertListeners.values.forEach { (q, l) -> q.removeEventListener(l) }
+        alertListeners.clear(); alertRows.clear()
+        demoAlertListeners.clear(); demoAlertRows.clear()
+        rootDriverNodes = emptyList(); demoDriverNodes = emptyList()
+        driverNodes = emptyList()
         drivers = emptyList()
     }
 
@@ -242,15 +300,21 @@ class SupervisorActivity : Activity() {
         val valid = lat != null && lng != null && lat.isFinite() && lng.isFinite() &&
                 lat in -90.0..90.0 && lng in -180.0..180.0 && !(lat == 0.0 && lng == 0.0)
         val name = node.child("name").getValue(String::class.java)?.takeIf { it.isNotBlank() }
-            ?: node.child("email").getValue(String::class.java) ?: id.replace("-", ".").replace("%2D", "-")
+            ?: node.child("email").getValue(String::class.java)
+            ?: live.child("name").getValue(String::class.java)
+            ?: live.child("email").getValue(String::class.java)
+            ?: id.replace("-", ".").replace("%2D", "-")
         // Alerts, oldest first; a MEDIUM test escalated to HIGH within 12 s shows once as HIGH.
         val rows = mutableListOf<AlertRow>()
-        (alertRows[id] ?: emptyList()).map { it.copy(driverName = name) }.sortedBy { it.ms }.forEach { row ->
+        (alertRows[id].orEmpty() + demoAlertRows[id].orEmpty())
+            .distinctBy { Triple(it.ms, it.name, it.session) }
+            .map { it.copy(driverName = name) }.sortedBy { it.ms }.forEach { row ->
             val prior = rows.indexOfLast { it.session == row.session && row.session.isNotBlank() && it.name == row.name &&
                     Ui.riskLevel(it.level) == "MEDIUM" && Ui.riskLevel(row.level) == "HIGH" && row.ms - it.ms in 0..12_000L }
             if (prior >= 0) rows[prior] = rows[prior].copy(level = row.level) else rows.add(row)
         }
-        val sessions = node.child("sessions").children.mapNotNull { sn ->
+        val sessionsNode = rootDriverNodes.firstOrNull { it.key == id } ?: node
+        val sessions = sessionsNode.child("sessions").children.mapNotNull { sn ->
             val started = sn.child("startedMs").getValue(Long::class.java) ?: return@mapNotNull null
             SessionRow(sn.key ?: "", started, sn.child("durationS").getValue(Long::class.java) ?: 0L,
                 sn.child("alerts").getValue(Long::class.java)?.toInt() ?: 0,
